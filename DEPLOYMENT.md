@@ -19,8 +19,8 @@ API. All three should share one HTTPS origin through Nginx or an upstream proxy.
 Before running the script:
 
 1. Point the DNS name to the server.
-2. Arrange TLS at Nginx or a trusted upstream proxy.
-3. Allow only 80/443 at the host/cloud firewall.
+2. Allow only TCP 80/443 at the host/cloud firewall and GWDG security group.
+3. Optionally choose an email address for Let's Encrypt expiry notices.
 4. Back up an existing PostgreSQL database and `/etc/seshat` on upgrades.
 
 Then run from this repository, or let the script clone its verified default
@@ -29,23 +29,28 @@ repository into `/opt/seshat/app`:
 ```bash
 sudo APP_HOST=seshat.example.org \
   PUBLIC_ORIGIN=https://seshat.example.org \
+  TLS_EMAIL=admin@example.org \
   bash ops/gwdg_deploy.sh
 ```
 
 The script installs packages, uses a dedicated `seshat` service account,
 creates PostgreSQL credentials under `/etc/seshat`, builds the SPA, applies
 committed Prisma migrations, writes hardened systemd units, configures only the
-Seshat Nginx site, enables runtime cleanup and daily database backup timers, and
-fails on unsuccessful host-local deployment checks. The public-origin check is
-advisory by default because TLS termination, split DNS, and network hairpinning
-can live outside the host. Set `REQUIRE_EXTERNAL_REACHABILITY=1` to make that
-check fatal. The script refuses to overwrite a dirty server checkout and only
-fast-forwards the selected branch.
+Seshat Nginx site, obtains a Let's Encrypt certificate with Certbot's webroot
+method, redirects HTTP to HTTPS, enables automatic certificate renewal, enables
+runtime cleanup and daily database backup timers, and fails on unsuccessful
+host-local deployment checks. The public-origin check is advisory by default
+because split DNS and network hairpinning can prevent a VM from reaching its own
+public address. Set `REQUIRE_EXTERNAL_REACHABILITY=1` to make that check fatal.
+The script refuses to overwrite a dirty server checkout and only fast-forwards
+the selected branch.
 
-It does not change firewall rules, issue certificates, remove Caddy, or clear
+It does not change firewall or GWDG security-group rules, remove Caddy, or clear
 unrelated Nginx sites. If a stale Cloudsmith Caddy APT source alone breaks
 `apt-get update`, that source is moved to a named backup because Seshat uses
-Nginx; the installed Caddy package/configuration is untouched.
+Nginx; the installed Caddy package/configuration is untouched. Set
+`ENABLE_TLS=0` only when a trusted upstream proxy already owns HTTPS; in that
+mode the script does not install or manage Certbot.
 
 Important optional settings:
 
@@ -56,6 +61,8 @@ CONFIG_DIR=/etc/seshat
 BACKUP_DIR=/var/backups/seshat
 REQUIRE_EXTERNAL_REACHABILITY=0
 DISABLE_CONFLICTING_NGINX_SITES=1
+ENABLE_TLS=1
+TLS_EMAIL=admin@example.org
 SESSION_RETENTION_DAYS=90
 SESHAT_JOB_TTL_SECONDS=21600
 SESHAT_MAX_UPLOAD_BYTES=62914560

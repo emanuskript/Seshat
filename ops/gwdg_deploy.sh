@@ -14,6 +14,7 @@
 #   6. Sets up PostgreSQL DB + runs Prisma migrations
 #   7. Configures systemd units for Node API + Python ML backend
 #   8. Writes an Nginx site config (reverse-proxy + static frontend)
+#   9. Provisions and renews a Let's Encrypt TLS certificate with Certbot
 # ============================================================================
 set -euo pipefail
 
@@ -47,6 +48,8 @@ WS_ORIGIN="${PUBLIC_ORIGIN/https:/wss:}"
 WS_ORIGIN="${WS_ORIGIN/http:/ws:}"
 REQUIRE_EXTERNAL_REACHABILITY="${REQUIRE_EXTERNAL_REACHABILITY:-0}"
 DISABLE_CONFLICTING_NGINX_SITES="${DISABLE_CONFLICTING_NGINX_SITES:-1}"
+ENABLE_TLS="${ENABLE_TLS:-1}"
+TLS_EMAIL="${TLS_EMAIL:-}"
 
 if [[ "${REQUIRE_EXTERNAL_REACHABILITY}" != "0" \
   && "${REQUIRE_EXTERNAL_REACHABILITY}" != "1" ]]; then
@@ -57,6 +60,22 @@ fi
 if [[ "${DISABLE_CONFLICTING_NGINX_SITES}" != "0" \
   && "${DISABLE_CONFLICTING_NGINX_SITES}" != "1" ]]; then
   echo "ERROR: DISABLE_CONFLICTING_NGINX_SITES must be 0 or 1." >&2
+  exit 1
+fi
+
+if [[ "${ENABLE_TLS}" != "0" && "${ENABLE_TLS}" != "1" ]]; then
+  echo "ERROR: ENABLE_TLS must be 0 or 1." >&2
+  exit 1
+fi
+
+if [[ "${ENABLE_TLS}" == "1" && "${PUBLIC_ORIGIN}" != "https://${APP_HOST}" ]]; then
+  echo "ERROR: ENABLE_TLS=1 requires PUBLIC_ORIGIN=https://${APP_HOST}." >&2
+  echo "  Set ENABLE_TLS=0 only when a trusted upstream proxy already terminates TLS." >&2
+  exit 1
+fi
+
+if [[ -n "${TLS_EMAIL}" && ! "${TLS_EMAIL}" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
+  echo "ERROR: TLS_EMAIL must be a valid email address, or empty." >&2
   exit 1
 fi
 
@@ -186,12 +205,18 @@ fix_apt() {
 # ############################################################################
 install_apt() {
   log "Installing OS deps"
-  apt-get install -y \
+  local packages=(
     git curl ca-certificates gnupg lsb-release \
+    openssl \
     nginx \
     python3-venv python3-pip \
     tesseract-ocr \
     postgresql postgresql-client postgresql-contrib
+  )
+  if [[ "${ENABLE_TLS}" == "1" ]]; then
+    packages+=(certbot)
+  fi
+  apt-get install -y "${packages[@]}"
 }
 
 ensure_service_user() {
@@ -586,18 +611,19 @@ disable_conflicting_nginx_sites() {
 setup_nginx() {
   log "Configuring Nginx"
 
+  local nginx_site="/etc/nginx/sites-available/${APP_NAME}.conf"
+  local nginx_routes="/etc/nginx/snippets/${APP_NAME}-routes.conf"
+  local tls_cert_dir="/etc/letsencrypt/live/${APP_HOST}"
+
   # Verify dist directory exists before writing config
   if [[ ! -f "${FRONTEND_DIR}/dist/index.html" ]]; then
     echo "FATAL: ${FRONTEND_DIR}/dist/index.html not found – frontend build failed?" >&2
     exit 1
   fi
 
-  tee "/etc/nginx/sites-available/${APP_NAME}.conf" >/dev/null <<'NGINXEOF'
-server {
-  listen 80;
-  listen [::]:80;
-  server_name %%APP_HOST%%;
-
+  # Keep application routes in one generated snippet so HTTP bootstrap and the
+  # final HTTPS server cannot drift apart.
+  tee "${nginx_routes}" >/dev/null <<'NGINXROUTESEOF'
   client_max_body_size 75m;
   server_tokens off;
   add_header X-Content-Type-Options "nosniff" always;
@@ -605,7 +631,7 @@ server {
   add_header Referrer-Policy "strict-origin-when-cross-origin" always;
   add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
   add_header Strict-Transport-Security "max-age=31536000" always;
-  add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; connect-src 'self' https: http: wss: ws:; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob: https: http:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:" always;
+  add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; connect-src 'self' https: wss:; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob: https:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; upgrade-insecure-requests" always;
 
   root %%FRONTEND_DIR%%/dist;
   index index.html;
@@ -618,7 +644,7 @@ server {
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
     add_header Strict-Transport-Security "max-age=31536000" always;
-    add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; connect-src 'self' https: http: wss: ws:; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob: https: http:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:" always;
+    add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; connect-src 'self' https: wss:; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob: https:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; upgrade-insecure-requests" always;
     try_files $uri =404;
   }
 
@@ -634,7 +660,7 @@ server {
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
     add_header Strict-Transport-Security "max-age=31536000" always;
-    add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; connect-src 'self' https: http: wss: ws:; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob: https: http:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:" always;
+    add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; connect-src 'self' https: wss:; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob: https:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; upgrade-insecure-requests" always;
     try_files $uri =404;
   }
 
@@ -680,21 +706,129 @@ server {
     proxy_request_buffering off;
     proxy_buffering         off;
   }
-}
-NGINXEOF
+NGINXROUTESEOF
 
-  sed -i "s|%%APP_HOST%%|${APP_HOST}|g"         "/etc/nginx/sites-available/${APP_NAME}.conf"
-  sed -i "s|%%FRONTEND_DIR%%|${FRONTEND_DIR}|g" "/etc/nginx/sites-available/${APP_NAME}.conf"
-  sed -i "s|%%NODE_PORT%%|${NODE_PORT}|g"       "/etc/nginx/sites-available/${APP_NAME}.conf"
-  sed -i "s|%%PY_PORT%%|${PY_PORT}|g"           "/etc/nginx/sites-available/${APP_NAME}.conf"
+  sed -i "s|%%FRONTEND_DIR%%|${FRONTEND_DIR}|g" "${nginx_routes}"
+  sed -i "s|%%NODE_PORT%%|${NODE_PORT}|g"       "${nginx_routes}"
+  sed -i "s|%%PY_PORT%%|${PY_PORT}|g"           "${nginx_routes}"
+
+  {
+    cat <<NGINXHTTP
+server {
+  listen 80;
+  listen [::]:80;
+  server_name ${APP_HOST};
+
+  # Certbot's webroot challenge must remain reachable over HTTP after the
+  # application itself starts redirecting to HTTPS.
+  location ^~ /.well-known/acme-challenge/ {
+    root ${FRONTEND_DIR}/dist;
+    default_type text/plain;
+    try_files \$uri =404;
+  }
+NGINXHTTP
+
+    if [[ "${ENABLE_TLS}" == "1" \
+      && -s "${tls_cert_dir}/fullchain.pem" \
+      && -s "${tls_cert_dir}/privkey.pem" ]]; then
+      cat <<'NGINXREDIRECT'
+
+  location / {
+    return 308 https://$host$request_uri;
+  }
+NGINXREDIRECT
+    else
+      echo "  include ${nginx_routes};"
+    fi
+
+    echo "}"
+
+    if [[ "${ENABLE_TLS}" == "1" \
+      && -s "${tls_cert_dir}/fullchain.pem" \
+      && -s "${tls_cert_dir}/privkey.pem" ]]; then
+      cat <<NGINXHTTPS
+
+server {
+  listen 443 ssl http2;
+  listen [::]:443 ssl http2;
+  server_name ${APP_HOST};
+
+  ssl_certificate ${tls_cert_dir}/fullchain.pem;
+  ssl_certificate_key ${tls_cert_dir}/privkey.pem;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_session_cache shared:SSL:10m;
+  ssl_session_timeout 1d;
+  ssl_session_tickets off;
+
+  include ${nginx_routes};
+}
+NGINXHTTPS
+    fi
+  } > "${nginx_site}"
 
   disable_conflicting_nginx_sites
-  ln -sf "/etc/nginx/sites-available/${APP_NAME}.conf" "/etc/nginx/sites-enabled/${APP_NAME}.conf"
+  ln -sf "${nginx_site}" "/etc/nginx/sites-enabled/${APP_NAME}.conf"
   nginx -t
 }
 
 # ############################################################################
-# 10. Start everything
+# 10. TLS certificate and automatic renewal
+# ############################################################################
+setup_tls() {
+  [[ "${ENABLE_TLS}" == "1" ]] || return 0
+
+  log "Provisioning HTTPS certificate for ${APP_HOST}"
+  install -d -m 0755 "${FRONTEND_DIR}/dist/.well-known/acme-challenge"
+
+  local certbot_args=(
+    certonly
+    --webroot
+    --webroot-path "${FRONTEND_DIR}/dist"
+    --domain "${APP_HOST}"
+    --cert-name "${APP_HOST}"
+    --non-interactive
+    --agree-tos
+    --keep-until-expiring
+  )
+  if [[ -n "${TLS_EMAIL}" ]]; then
+    certbot_args+=(--email "${TLS_EMAIL}")
+  else
+    certbot_args+=(--register-unsafely-without-email)
+    warn "TLS_EMAIL is empty; certificate expiry notices cannot be delivered."
+  fi
+
+  certbot "${certbot_args[@]}"
+
+  if ! openssl x509 -checkend 86400 -noout \
+    -in "/etc/letsencrypt/live/${APP_HOST}/fullchain.pem"; then
+    echo "FATAL: the TLS certificate is missing, invalid, or expires within 24 hours." >&2
+    exit 1
+  fi
+
+  install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+  tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx >/dev/null <<'HOOKEOF'
+#!/usr/bin/env bash
+set -euo pipefail
+nginx -t
+systemctl reload nginx
+HOOKEOF
+  chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx
+
+  if systemctl list-unit-files --type=timer certbot.timer 2>/dev/null \
+    | grep -q '^certbot\.timer'; then
+    systemctl enable --now certbot.timer
+  else
+    warn "certbot.timer is unavailable; configure 'certbot renew' with your scheduler."
+  fi
+
+  # The first Nginx configuration serves HTTP so the ACME challenge can pass.
+  # Re-render it now that the certificate exists, then activate HTTPS.
+  setup_nginx
+  systemctl reload nginx
+}
+
+# ############################################################################
+# 11. Start everything
 # ############################################################################
 start_services() {
   log "Starting services"
@@ -712,7 +846,7 @@ start_services() {
 }
 
 # ############################################################################
-# 11. Post-deploy verification
+# 12. Post-deploy verification
 # ############################################################################
 verify_deploy() {
   log "Verifying deployment…"
@@ -737,11 +871,18 @@ verify_deploy() {
     ok=false
   fi
 
-  # Check Nginx serves the frontend (not a white/empty page)
+  # Check Nginx on the same protocol and hostname clients will use. --resolve
+  # preserves TLS SNI/certificate validation while routing the check locally.
   local body
-  body="$(curl -sf -H "Host: ${APP_HOST}" http://127.0.0.1/ 2>/dev/null || true)"
+  if [[ "${ENABLE_TLS}" == "1" ]]; then
+    body="$(curl -fsS --resolve "${APP_HOST}:443:127.0.0.1" \
+      "https://${APP_HOST}/" 2>/dev/null || true)"
+  else
+    body="$(curl -fsS -H "Host: ${APP_HOST}" \
+      http://127.0.0.1/ 2>/dev/null || true)"
+  fi
   if echo "${body}" | grep -q '<div id="app"'; then
-    log "  ✓ Nginx serves frontend HTML"
+    log "  ✓ Nginx serves frontend HTML over ${PUBLIC_ORIGIN%%:*}"
   else
     warn "  ✗ Nginx is NOT serving frontend HTML (white page?)"
     warn "    → Check: ls -la ${FRONTEND_DIR}/dist/index.html"
@@ -750,11 +891,37 @@ verify_deploy() {
   fi
 
   # Check Nginx proxies /api → Node
-  if curl -sf -H "Host: ${APP_HOST}" http://127.0.0.1/health 2>/dev/null | grep -q '"ok"'; then
+  local proxy_health
+  if [[ "${ENABLE_TLS}" == "1" ]]; then
+    proxy_health="$(curl -fsS --resolve "${APP_HOST}:443:127.0.0.1" \
+      "https://${APP_HOST}/health" 2>/dev/null || true)"
+  else
+    proxy_health="$(curl -fsS -H "Host: ${APP_HOST}" \
+      http://127.0.0.1/health 2>/dev/null || true)"
+  fi
+  if echo "${proxy_health}" | grep -q '"ok"'; then
     log "  ✓ Nginx → Node proxy works (/health)"
   else
     warn "  ✗ Nginx → Node proxy not working"
     ok=false
+  fi
+
+  if [[ "${ENABLE_TLS}" == "1" ]]; then
+    if openssl x509 -checkend 86400 -noout \
+      -in "/etc/letsencrypt/live/${APP_HOST}/fullchain.pem"; then
+      log "  ✓ TLS certificate is valid"
+    else
+      warn "  ✗ TLS certificate is missing, invalid, or near expiry"
+      ok=false
+    fi
+
+    if curl -sSI -H "Host: ${APP_HOST}" http://127.0.0.1/ 2>/dev/null \
+      | grep -qi "^location: https://${APP_HOST}/"; then
+      log "  ✓ HTTP redirects to HTTPS"
+    else
+      warn "  ✗ HTTP does not redirect to HTTPS"
+      ok=false
+    fi
   fi
 
   # Check external access via APP_HOST
@@ -763,10 +930,9 @@ verify_deploy() {
   else
     warn "  ✗ Cannot reach ${PUBLIC_ORIGIN}/ from this machine"
     warn "    Possible causes:"
-    warn "    1. HTTPS/TLS is not configured at Nginx or an upstream proxy"
-    warn "    2. DNS: verify '${APP_HOST}' resolves correctly"
-    warn "    3. Firewall/GWDG security group: verify public ports 80 and 443"
-    warn "    4. The network does not support reaching the public address from this host"
+    warn "    1. DNS: verify '${APP_HOST}' resolves correctly"
+    warn "    2. Firewall/GWDG security group: verify public ports 80 and 443"
+    warn "    3. The network does not support reaching the public address from this host"
     external_reachable=false
     if [[ "${REQUIRE_EXTERNAL_REACHABILITY}" == "1" ]]; then
       warn "    External reachability is required by REQUIRE_EXTERNAL_REACHABILITY=1"
@@ -803,6 +969,7 @@ setup_python_backend
 setup_maintenance_timers
 setup_nginx
 start_services
+setup_tls
 verify_deploy
 
 echo
@@ -814,7 +981,11 @@ echo "Python ML:  ${PUBLIC_ORIGIN}/ml/health"
 echo
 echo "Secrets are root-readable under: ${CONFIG_DIR}"
 echo "Database backups: ${BACKUP_DIR} (daily, ${BACKUP_RETENTION_DAYS:-14}-day retention)"
-echo "TLS must terminate at an upstream proxy or be configured in nginx for ${PUBLIC_ORIGIN}."
+if [[ "${ENABLE_TLS}" == "1" ]]; then
+  echo "TLS: Let's Encrypt certificate managed by Certbot (automatic renewal enabled)."
+else
+  echo "TLS: managed by an upstream proxy (ENABLE_TLS=0)."
+fi
 echo
 echo "Logs:"
 echo "  journalctl -u ${APP_NAME}-node.service -n 200 --no-pager"

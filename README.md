@@ -178,19 +178,24 @@ What it configures:
 - collaboration server systemd service
 - ML backend systemd service
 - nginx reverse proxy serving built frontend + API proxying
+- Let's Encrypt TLS certificate, HTTP-to-HTTPS redirect, and automatic renewal
 
 Important environment knobs:
 - `APP_HOST` (required)
 - `APP_NAME`, `APP_ROOT`, `REPO_URL`, `BRANCH`
 - `NODE_PORT` (default `3001`), `PY_PORT` (default `5001`)
 - `DB_NAME`, `DB_USER`, `DB_PASS`
+- `ENABLE_TLS` (default `1`), `TLS_EMAIL` (recommended for expiry notices)
 
-The script fails if its local/external checks fail. It does not change firewall
-rules or issue TLS certificates. Configure DNS, ports 80/443, and TLS at Nginx
-or an upstream proxy first. Then verify:
-- frontend over `http://<APP_HOST>/`
-- collaboration health at `http://<APP_HOST>/health`
-- ML health at `http://<APP_HOST>/ml/health`
+Before running it, point `APP_HOST` at the VM and allow inbound TCP 80 and 443
+in the host firewall and GWDG security group. The script uses the running HTTP
+site for the ACME challenge, provisions the certificate, then redirects HTTP to
+HTTPS. Set `TLS_EMAIL=you@example.org` to receive certificate notices. Use
+`ENABLE_TLS=0` only when a trusted upstream proxy already terminates TLS. Then
+verify:
+- frontend over `https://<APP_HOST>/`
+- collaboration health at `https://<APP_HOST>/health`
+- ML health at `https://<APP_HOST>/ml/health`
 
 The deployment script also recovers from an unrelated Cloudsmith Caddy
 repository returning an error during `apt-get update`. Because this deployment
