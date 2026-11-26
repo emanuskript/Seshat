@@ -1531,6 +1531,7 @@ import {
   normalizeMeasurementLabel,
   pointDistance,
   scaledPointDistance,
+  summarizeBandMeasurements,
   summarizeMeasurements,
   uniqueMeasurementLabels,
 } from "@/utils/measurementStatistics.mjs";
@@ -9349,9 +9350,14 @@ cancelPenSelection() {
       const angles = annotations.filter((annotation) => annotation?.type === 'measure');
       const distances = annotations.filter((annotation) => annotation?.type === 'distance');
       const boxMeasurements = annotations.filter((annotation) => annotation?.type === 'boxMeasurement');
-      const horizontalBands = bands.filter((band) => this.isHorizontalLabel(band?.label));
-      const verticalBands = bands.filter((band) => !this.isHorizontalLabel(band?.label));
       const totalAnnotations = annotations.length + comments.length + bands.length;
+      const horizontalBandLabels = ["ascenders","descenders","interlinear","upperMargin","lowerMargin","lineHeight","minimumHeight","other_h"];
+      const bandMeasurements = summarizeBandMeasurements(bands, horizontalBandLabels)
+        .map((measurement) => ({
+          ...measurement,
+          category: this.camelToTitle(measurement.category),
+          unit: 'px',
+        }));
 
       const rows = [
         this.measurementRow(
@@ -9402,16 +9408,6 @@ cancelPenSelection() {
           boxMeasurements.map(annotation => (Number(annotation.inkDensity) || 0) * 100),
           '%'
         ),
-        this.measurementRow(
-          'Horizontal band height',
-          horizontalBands.map((band) => this.annotationHeight(band)),
-          'px'
-        ),
-        this.measurementRow(
-          'Vertical band width',
-          verticalBands.map((band) => this.annotationWidth(band)),
-          'px'
-        ),
       ].filter(Boolean);
 
       return {
@@ -9428,6 +9424,7 @@ cancelPenSelection() {
           { label: 'Bands', value: bands.length },
         ],
         measurements: rows,
+        bandMeasurements,
       };
     },
     buildLengthStatisticsForPages(pages = []) {

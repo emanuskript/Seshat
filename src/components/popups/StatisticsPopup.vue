@@ -1,6 +1,6 @@
 <template>
   <Dialog :open="visible" @update:open="handleOpenChange">
-    <DialogContent class="sm:max-w-3xl">
+    <DialogContent class="max-h-[calc(100vh-2rem)] min-w-0 w-[calc(100%-2rem)] overflow-y-auto sm:max-w-3xl">
       <DialogHeader>
         <DialogTitle>{{ summary?.title || 'Statistics' }}</DialogTitle>
         <DialogDescription>
@@ -17,8 +17,67 @@
             </div>
           </div>
 
-          <div>
-            <h4 class="section-title">Measurements</h4>
+          <div v-if="summary.bandMeasurements?.length">
+            <div class="section-heading">
+              <h4 class="section-title">Bands by category</h4>
+              <span class="section-note">Height for horizontal bands; width for vertical bands</span>
+            </div>
+            <Table class="bands-table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Category</TableHead>
+                  <TableHead>Direction</TableHead>
+                  <TableHead class="text-right">Count</TableHead>
+                  <TableHead class="text-right">Average</TableHead>
+                  <TableHead class="text-right">Min</TableHead>
+                  <TableHead class="text-right">Max</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow v-for="row in summary.bandMeasurements" :key="`${row.orientation}-${row.category}`">
+                  <TableCell class="font-medium">{{ row.category }}</TableCell>
+                  <TableCell class="capitalize text-muted-foreground">{{ row.orientation }}</TableCell>
+                  <TableCell class="text-right tabular-nums">{{ row.count }}</TableCell>
+                  <TableCell class="text-right tabular-nums">{{ formatMeasurement(row.mean, row.unit) }}</TableCell>
+                  <TableCell class="text-right tabular-nums">{{ formatMeasurement(row.min, row.unit) }}</TableCell>
+                  <TableCell class="text-right tabular-nums">{{ formatMeasurement(row.max, row.unit) }}</TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+            <div class="bands-mobile-list">
+              <div
+                v-for="row in summary.bandMeasurements"
+                :key="`mobile-${row.orientation}-${row.category}`"
+                class="bands-mobile-row"
+              >
+                <div class="bands-mobile-heading">
+                  <strong>{{ row.category }}</strong>
+                  <span class="capitalize">{{ row.orientation }}</span>
+                </div>
+                <dl class="bands-mobile-values">
+                  <div>
+                    <dt>Count</dt>
+                    <dd>{{ row.count }}</dd>
+                  </div>
+                  <div>
+                    <dt>Average</dt>
+                    <dd>{{ formatMeasurement(row.mean, row.unit) }}</dd>
+                  </div>
+                  <div>
+                    <dt>Min</dt>
+                    <dd>{{ formatMeasurement(row.min, row.unit) }}</dd>
+                  </div>
+                  <div>
+                    <dt>Max</dt>
+                    <dd>{{ formatMeasurement(row.max, row.unit) }}</dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="summary.measurements.length">
+            <h4 class="section-title">Other measurements</h4>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -33,19 +92,21 @@
               <TableBody>
                 <TableRow v-for="row in summary.measurements" :key="row.label">
                   <TableCell class="font-medium">{{ row.label }}</TableCell>
-                  <TableCell class="text-right">{{ row.count }}</TableCell>
-                  <TableCell class="text-right">{{ formatMeasurement(row.mean, row.unit) }}</TableCell>
-                  <TableCell class="text-right">{{ formatMeasurement(row.total, row.unit) }}</TableCell>
-                  <TableCell class="text-right">{{ formatMeasurement(row.min, row.unit) }}</TableCell>
-                  <TableCell class="text-right">{{ formatMeasurement(row.max, row.unit) }}</TableCell>
-                </TableRow>
-                <TableRow v-if="!summary.measurements.length">
-                  <TableCell colspan="6" class="text-center text-muted-foreground">
-                    No measurable annotations on this page
-                  </TableCell>
+                  <TableCell class="text-right tabular-nums">{{ row.count }}</TableCell>
+                  <TableCell class="text-right tabular-nums">{{ formatMeasurement(row.mean, row.unit) }}</TableCell>
+                  <TableCell class="text-right tabular-nums">{{ formatMeasurement(row.total, row.unit) }}</TableCell>
+                  <TableCell class="text-right tabular-nums">{{ formatMeasurement(row.min, row.unit) }}</TableCell>
+                  <TableCell class="text-right tabular-nums">{{ formatMeasurement(row.max, row.unit) }}</TableCell>
                 </TableRow>
               </TableBody>
             </Table>
+          </div>
+
+          <div
+            v-if="!summary.bandMeasurements?.length && !summary.measurements.length"
+            class="summary-empty"
+          >
+            No measurable annotations on this page
           </div>
         </div>
 
@@ -204,6 +265,97 @@ export default {
   font-weight: 600;
   color: hsl(var(--foreground));
   margin-bottom: 0.5rem;
+}
+
+.section-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.section-heading .section-title {
+  margin-bottom: 0;
+}
+
+.section-note {
+  color: hsl(var(--muted-foreground));
+  font-size: 0.75rem;
+  text-align: right;
+}
+
+.summary-empty {
+  border: 1px dashed hsl(var(--border));
+  border-radius: 0.5rem;
+  color: hsl(var(--muted-foreground));
+  font-size: 0.875rem;
+  padding: 0.75rem;
+  text-align: center;
+}
+
+.bands-mobile-list {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .section-note {
+    text-align: left;
+  }
+
+  :deep(.bands-table) {
+    display: none;
+  }
+
+  .bands-mobile-list {
+    display: block;
+    border-top: 1px solid hsl(var(--border));
+  }
+
+  .bands-mobile-row {
+    display: grid;
+    gap: 0.75rem;
+    padding: 0.875rem 0;
+    border-bottom: 1px solid hsl(var(--border));
+  }
+
+  .bands-mobile-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    font-size: 0.875rem;
+  }
+
+  .bands-mobile-heading span {
+    color: hsl(var(--muted-foreground));
+    font-size: 0.75rem;
+  }
+
+  .bands-mobile-values {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem 1rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bands-mobile-values dt {
+    color: hsl(var(--muted-foreground));
+    font-size: 0.75rem;
+  }
+
+  .bands-mobile-values dd {
+    margin: 0.125rem 0 0;
+    color: hsl(var(--foreground));
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
 }
 
 .summary-grid {

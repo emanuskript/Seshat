@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source("../..");
 
 /* Load the legacy v3 config (content paths, plugins, keyframes, etc.) */
 @config "../../../tailwind.config.js";

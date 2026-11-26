@@ -8,6 +8,7 @@ import {
   measurementLabelsEqual,
   normalizeMeasurementLabel,
   scaledPointDistance,
+  summarizeBandMeasurements,
   summarizeMeasurements,
   uniqueMeasurementLabels,
 } from '../utils/measurementStatistics.mjs'
@@ -56,4 +57,30 @@ test('measurement summaries expose angle-compatible metrics', () => {
     max: 6,
     mode: 4,
   })
+})
+
+test('band summaries keep categories and orientations separate', () => {
+  const summaries = summarizeBandMeasurements([
+    { label: 'ascenders', width: 200, height: 10 },
+    { label: 'ascenders', width: 180, height: 14 },
+    { label: 'lineHeight', width: 210, height: 30 },
+    { label: 'internalMargin', width: 24, height: 300 },
+    { label: 'internalMargin', width: 28, height: 280 },
+  ], ['ascenders', 'lineHeight'])
+
+  assert.deepEqual(summaries, [
+    { category: 'ascenders', orientation: 'horizontal', count: 2, mean: 12, min: 10, max: 14 },
+    { category: 'lineHeight', orientation: 'horizontal', count: 1, mean: 30, min: 30, max: 30 },
+    { category: 'internalMargin', orientation: 'vertical', count: 2, mean: 26, min: 24, max: 28 },
+  ])
+})
+
+test('band summaries ignore zero and invalid measurements', () => {
+  assert.deepEqual(summarizeBandMeasurements([
+    { label: 'ascenders', height: 0 },
+    { label: 'ascenders', height: 'not-a-number' },
+    { label: 'ascenders', height: -12 },
+  ], ['ascenders']), [
+    { category: 'ascenders', orientation: 'horizontal', count: 1, mean: 12, min: 12, max: 12 },
+  ])
 })

@@ -134,3 +134,36 @@ export function summarizeMeasurements(values = []) {
     mode: typeof mode === 'number' ? round(mode) : mode,
   }
 }
+
+export function summarizeBandMeasurements(bands = [], horizontalLabels = []) {
+  const horizontalKeys = new Set(horizontalLabels.map(measurementLabelKey))
+  const groups = new Map()
+
+  bands.forEach((band) => {
+    if (!band || typeof band !== 'object') return
+
+    const category = normalizeMeasurementLabel(band.label)
+    const orientation = horizontalKeys.has(measurementLabelKey(category))
+      ? 'horizontal'
+      : 'vertical'
+    const value = Math.abs(Number(orientation === 'horizontal' ? band.height : band.width))
+    if (!Number.isFinite(value) || value <= 0) return
+
+    const key = `${orientation}:${measurementLabelKey(category)}`
+    const group = groups.get(key) || { category, orientation, values: [] }
+    group.values.push(value)
+    groups.set(key, group)
+  })
+
+  return [...groups.values()].map(({ category, orientation, values }) => {
+    const summary = summarizeMeasurements(values)
+    return {
+      category,
+      orientation,
+      count: summary.count,
+      mean: summary.mean,
+      min: summary.min,
+      max: summary.max,
+    }
+  })
+}
