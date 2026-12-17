@@ -42,6 +42,17 @@ runtime cleanup and daily database backup timers, and fails on unsuccessful
 host-local deployment checks. The public-origin check is advisory by default
 because split DNS and network hairpinning can prevent a VM from reaching its own
 public address. Set `REQUIRE_EXTERNAL_REACHABILITY=1` to make that check fatal.
+During first-time TLS setup, only the ACME challenge is available over HTTP.
+If certificate issuance fails, the site returns 503 until TLS setup succeeds.
+Check DNS and public port 80, then rerun the script. Once HTTPS is active,
+HTTP requests redirect with their original path and query.
+
+Deployment also uploads a small synthetic JPEG through Nginx and decodes the
+returned page. Normal job cleanup removes the test upload. To repeat this
+check on the VM, run `/opt/seshat/venv/bin/python /opt/seshat/app/ops/check_jpeg.py seshat.example.org 1`
+with the actual hostname (use `0` for upstream TLS termination). Keep the
+`^~ /ml/` prefix so the frontend cache never intercepts generated images.
+
 The script refuses to overwrite a dirty server checkout and only fast-forwards
 the selected branch.
 

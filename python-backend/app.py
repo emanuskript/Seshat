@@ -155,7 +155,8 @@ JOB_TTL_SEC = int(os.getenv("SESHAT_JOB_TTL_SECONDS", str(6 * 60 * 60)))
 JOB_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 # ------------------ App ------------------
-app = Flask(__name__)
+# Only the explicit /static route below serves files from SESHAT_DATA_DIR.
+app = Flask(__name__, static_folder=None)
 CORS(app, resources={r"/*": {"origins": CORS_ORIGINS}})
 app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
 
@@ -1275,7 +1276,9 @@ def download_pdf(job_id):
 @app.route("/static/<path:filename>")
 def static_files(filename):
     """Serve static files"""
-    return send_from_directory(str(STATIC_DIR), filename)
+    response = send_from_directory(str(STATIC_DIR), filename)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 @app.route("/prepare", methods=["OPTIONS"])
 @app.route("/analyze", methods=["OPTIONS"])

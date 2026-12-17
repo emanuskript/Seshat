@@ -621,8 +621,7 @@ setup_nginx() {
     exit 1
   fi
 
-  # Keep application routes in one generated snippet so HTTP bootstrap and the
-  # final HTTPS server cannot drift apart.
+  # Share application routes between TLS and upstream-proxy deployments.
   tee "${nginx_routes}" >/dev/null <<'NGINXROUTESEOF'
   client_max_body_size 75m;
   server_tokens off;
@@ -693,7 +692,8 @@ setup_nginx() {
   }
 
   # ---- Python ML backend ----
-  location /ml/ {
+  # Keep generated images out of the frontend asset regex and its public cache.
+  location ^~ /ml/ {
     client_max_body_size   75m;
     proxy_pass             http://127.0.0.1:%%PY_PORT%%/;
     proxy_set_header Host              $host;
@@ -737,6 +737,9 @@ NGINXHTTP
     return 308 https://$host$request_uri;
   }
 NGINXREDIRECT
+    elif [[ "${ENABLE_TLS}" == "1" ]]; then
+      # Only ACME may use cleartext while the first certificate is pending.
+      echo "  location / { return 503; }"
     else
       echo "  include ${nginx_routes};"
     fi
@@ -922,6 +925,14 @@ verify_deploy() {
       warn "  ✗ HTTP does not redirect to HTTPS"
       ok=false
     fi
+  fi
+
+  # Exercise the same upload and image URL used by the viewer.
+  if "${APP_ROOT}/venv/bin/python" "${REPO_DIR}/ops/check_jpeg.py" "${APP_HOST}" "${ENABLE_TLS}"; then
+    log "  ✓ Uploaded JPEG rendered through Nginx"
+  else
+    warn "  ✗ JPEG upload or retrieval failed"
+    ok=false
   fi
 
   # Check external access via APP_HOST
