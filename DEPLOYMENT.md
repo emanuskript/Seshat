@@ -14,6 +14,15 @@ API. All three should share one HTTPS origin through Nginx or an upstream proxy.
 - Public DNS and TCP 80/443. PostgreSQL (5432), Node (3001), and Python (5001)
   remain loopback-only.
 
+## Existing Seshat VM
+
+From the root-owned checkout at `/opt/seshat/app`, use `sudo git pull --ff-only`
+then `sudo bash ops/production.sh`. This keeps the original GWDG name and the
+Seshat address on one certificate. Both DNS names must reach the VM on ports
+80 and 443 for issuance and renewal. If the public IP changes, update the alias
+in the wrapper. Check that the Seshat services own ports 3001 and 5001 before
+upgrading a legacy installation.
+
 ## Automated Ubuntu deployment
 
 Before running the script:

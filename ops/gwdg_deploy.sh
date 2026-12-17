@@ -50,6 +50,15 @@ REQUIRE_EXTERNAL_REACHABILITY="${REQUIRE_EXTERNAL_REACHABILITY:-0}"
 DISABLE_CONFLICTING_NGINX_SITES="${DISABLE_CONFLICTING_NGINX_SITES:-1}"
 ENABLE_TLS="${ENABLE_TLS:-1}"
 TLS_EMAIL="${TLS_EMAIL:-}"
+APP_ALIAS="${APP_ALIAS:-}"
+ALLOWED_ORIGINS="${PUBLIC_ORIGIN}"
+if [[ -n "${APP_ALIAS}" ]]; then
+  if [[ "${ENABLE_TLS}" != 1 || ! "${APP_ALIAS}" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ || "${APP_ALIAS}" == "${APP_HOST}" ]]; then
+    echo "ERROR: APP_ALIAS requires TLS and a distinct DNS hostname." >&2
+    exit 1
+  fi
+  ALLOWED_ORIGINS+=",https://${APP_ALIAS}"
+fi
 
 if [[ "${REQUIRE_EXTERNAL_REACHABILITY}" != "0" \
   && "${REQUIRE_EXTERNAL_REACHABILITY}" != "1" ]]; then
@@ -333,16 +342,28 @@ build_frontend() {
   log "Building frontend"
 
   tee "${FRONTEND_DIR}/.env.production.local" >/dev/null <<EOF
-VUE_APP_API_URL=${PUBLIC_ORIGIN}
-VUE_APP_WS_URL=${WS_ORIGIN}
-VUE_APP_ML_URL=${PUBLIC_ORIGIN}/ml
-VUE_APP_PHAROSIGHT_API_BASE=${PUBLIC_ORIGIN}/ml
+# Resolve API and WebSocket requests against the current browser origin.
+VUE_APP_API_URL=
+VUE_APP_WS_URL=
+VUE_APP_ML_URL=/ml
+VUE_APP_PHAROSIGHT_API_BASE=/ml
 EOF
 
   cd "${FRONTEND_DIR}"
   npm ci --unsafe-perm
   npm audit --omit=dev --audit-level=high
-  npm run build
+  # Vue clears its output directory before compiling. Keep the current site
+  # available until the replacement bundle has been built successfully.
+  local staging
+  staging="$(mktemp -d "${APP_ROOT}/frontend.XXXXXXXX")"
+  npm run build -- --dest "${staging}"
+  test -s "${staging}/index.html"
+  chmod 0755 "${staging}"
+  if [[ -d dist ]]; then
+    mv dist "${staging}.previous"
+  fi
+  mv "${staging}" dist
+  rm -rf "${staging}.previous"
   rm -rf "${FRONTEND_DIR}/node_modules"
 
 }
@@ -363,7 +384,7 @@ setup_node_backend() {
 PORT=${NODE_PORT}
 HOST=127.0.0.1
 NODE_ENV=production
-CORS_ORIGIN=${PUBLIC_ORIGIN}
+CORS_ORIGIN=${ALLOWED_ORIGINS}
 DATABASE_URL=${database_url}
 SESSION_RETENTION_DAYS=${SESSION_RETENTION_DAYS:-90}
 EOF
@@ -375,7 +396,7 @@ EOF
   # Pass the same URL explicitly so schema validation and migrations can run.
   DATABASE_URL="${database_url}" npx prisma generate
   DATABASE_URL="${database_url}" npx prisma migrate deploy
-  npm prune --omit=dev
+  npm prune --omit=dev --no-save
 
   tee "/etc/systemd/system/${APP_NAME}-node.service" >/dev/null <<EOF
 [Unit]
@@ -421,7 +442,7 @@ setup_python_backend() {
   tee "${ML_ENV_FILE}" >/dev/null <<EOF
 PORT=${PY_PORT}
 SESHAT_ENV=production
-SESHAT_CORS_ORIGINS=${PUBLIC_ORIGIN}
+SESHAT_CORS_ORIGINS=${ALLOWED_ORIGINS}
 SESHAT_DATA_DIR=${DATA_DIR}
 SESHAT_JOB_TTL_SECONDS=${SESHAT_JOB_TTL_SECONDS:-21600}
 SESHAT_MAX_UPLOAD_BYTES=${SESHAT_MAX_UPLOAD_BYTES:-62914560}
@@ -717,7 +738,7 @@ NGINXROUTESEOF
 server {
   listen 80;
   listen [::]:80;
-  server_name ${APP_HOST};
+  server_name ${APP_HOST}${APP_ALIAS:+ ${APP_ALIAS}};
 
   # Certbot's webroot challenge must remain reachable over HTTP after the
   # application itself starts redirecting to HTTPS.
@@ -754,7 +775,7 @@ NGINXREDIRECT
 server {
   listen 443 ssl http2;
   listen [::]:443 ssl http2;
-  server_name ${APP_HOST};
+  server_name ${APP_HOST}${APP_ALIAS:+ ${APP_ALIAS}};
 
   ssl_certificate ${tls_cert_dir}/fullchain.pem;
   ssl_certificate_key ${tls_cert_dir}/privkey.pem;
@@ -793,6 +814,9 @@ setup_tls() {
     --agree-tos
     --keep-until-expiring
   )
+  if [[ -n "${APP_ALIAS}" ]]; then
+    certbot_args+=(--domain "${APP_ALIAS}" --expand)
+  fi
   if [[ -n "${TLS_EMAIL}" ]]; then
     certbot_args+=(--email "${TLS_EMAIL}")
   else
@@ -817,8 +841,7 @@ systemctl reload nginx
 HOOKEOF
   chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx
 
-  if systemctl list-unit-files --type=timer certbot.timer 2>/dev/null \
-    | grep -q '^certbot\.timer'; then
+  if systemctl cat certbot.timer >/dev/null 2>&1; then
     systemctl enable --now certbot.timer
   else
     warn "certbot.timer is unavailable; configure 'certbot renew' with your scheduler."
@@ -855,6 +878,14 @@ verify_deploy() {
   log "Verifying deployment…"
   local ok=true
   local external_reachable=true
+
+  # A legacy service can answer HTTP while the intended unit fails to bind.
+  for unit in "${APP_NAME}-node.service" "${APP_NAME}-ml.service"; do
+    if ! systemctl is-active --quiet "${unit}" || [[ "$(systemctl show -p NRestarts --value "${unit}")" != 0 ]]; then
+      warn "${unit} failed or restarted. Check journalctl -u ${unit} and port ownership."
+      ok=false
+    fi
+  done
 
   # Check Node API health
   if curl -sf http://127.0.0.1:${NODE_PORT}/health >/dev/null 2>&1; then
@@ -933,6 +964,13 @@ verify_deploy() {
   else
     warn "  ✗ JPEG upload or retrieval failed"
     ok=false
+  fi
+
+  if [[ -n "${APP_ALIAS}" ]]; then
+    if ! curl -fsS --resolve "${APP_ALIAS}:443:127.0.0.1" "https://${APP_ALIAS}/ml/health" >/dev/null; then
+      warn "HTTPS failed on ${APP_ALIAS}"
+      ok=false
+    fi
   fi
 
   # Check external access via APP_HOST
